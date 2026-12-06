@@ -1,7 +1,8 @@
 {
-  "name": "quickpaction",
+  "name": "eastriver",
   "owner": {
-    "name": "eastriverlee"
+    "name": "eastriverlee",
+    "url": "https://github.com/eastriverlee"
   },
   "plugins": [
     {
@@ -11,5 +12,6 @@
       "version": "0.2.0",
       "license": "MIT"
     }
-  ]
+  ],
+  "description": "quickpaction, and nothing else."
 }
