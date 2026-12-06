@@ -1,14 +1,14 @@
 {
-  "name": "quicompaction",
+  "name": "quickpaction",
   "owner": {
     "name": "eastriverlee"
   },
   "plugins": [
     {
-      "name": "quicompaction",
+      "name": "quickpaction",
       "source": "./",
-      "description": "Verbatim compaction with keep/drop bits from a fast model.",
-      "version": "0.1.0",
+      "description": "Compaction that keeps the conversation: oldest turns are stubbed, stripped, then folded, stopping as soon as it fits.",
+      "version": "0.2.0",
       "license": "MIT"
     }
   ]

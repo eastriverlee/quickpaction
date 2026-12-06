@@ -1,5 +1,5 @@
 {
   "modules": [
-    "./quicompaction.ts"
+    "./quickpaction.ts"
   ]
 }

@@ -1,47 +1,60 @@
-# quicompaction
+# quickpaction
 
-Claude Code plugin that compacts a conversation in milliseconds without rewriting it, and falls back to the built-in summary only for what does not fit.
+Compaction for Claude Code that keeps your conversation instead of retelling it.
+
+When the context fills up, Claude Code's built-in compaction has the model summarize everything and continues from that summary. It takes most of a minute, and whatever the summary didn't mention is gone: the exact error message, the file path, the number from an hour ago.
+
+quickpaction condenses the oldest turns first, a little at a time, and stops as soon as the conversation fits.
 
 ## How it works
 
-1. Every old tool result (outside the newest `preserveRecentMessages` messages) is replaced with a one-line stub: `[quicompaction removed this result (4213 chars); re-run the tool if needed]`. Messages and tool inputs stay verbatim. No model is called.
-2. If the stubbed conversation fits in `targetPercent` of the context window, that is the compaction.
-3. Otherwise the conversation is split at a user prompt: the newest part that fits in half of `targetPercent` stays verbatim (stubbed), and only the older part goes to Claude Code's built-in summary.
-4. If not even the newest messages fit, or the hook fails, the built-in summary handles everything.
+A turn is one of your prompts and everything that follows it, up to your next prompt. The newest two turns are never touched. Each compaction aims for 30% of the context window, or half the current size if that is smaller, and applies three steps to the oldest turns first:
 
-The session prints one line, e.g. `quicompaction: stubbed 83 old tool results, ~19% → ~5% of context in 17ms`.
+1. Tool results are replaced with a one-line stub. The call itself stays, so the model still knows what it ran and can run it again.
 
-## Measured on a real session
+   ```
+   [quickpaction removed this result (4213 chars); re-run the tool if needed]
+   ```
 
-One tortoise session, 192,679 tokens before compaction, forked so the original was untouched. The questions were 40 facts the assistant needs to keep working, generated from the full transcript and answered from each compacted context (correct = 1, partial = 0.5).
+2. Tool calls are dropped as well. What you and the model said remains.
+3. The oldest turns are folded into a short history at the top of the conversation, written by the session's own model. When the history grows past its budget, its oldest sections are folded together the same way.
+
+The first two steps take milliseconds and call no model. Most compactions end there.
+
+Each step gives the same result when applied twice, so the next compaction is the same loop running over the previous one's output. A long session settles into a history at the top, older turns in reduced form below it, and the newest turns word for word.
+
+If folding fails, or the newest turns alone are too large, the built-in compaction takes over.
+
+## Measured
+
+One real session of 192,679 tokens, forked so the original stayed untouched. Forty questions about facts needed to continue the work were written from the full transcript and answered from each compacted version. A correct answer counts 1, a partial one 0.5.
 
 | | Time | Tokens after | Score |
 | --- | ---: | ---: | ---: |
-| Full transcript | | 192,679 | 0.80 |
-| quicompaction (stubs) | 17 ms | 47,255 | 0.85–0.90 |
-| Built-in summary | 45.6 s | 19,404 | 0.24–0.29 |
+| No compaction | | 192,679 | 0.80 |
+| quickpaction, default | 17 ms | 48,703 | 0.81 |
+| quickpaction, forced to fold | 14.1 s | 1,153 | 0.43 |
+| Built-in compaction | 45.6 s | 19,404 | 0.24 to 0.29 |
+
+The default run stopped after stubbing. The forced run used `targetPercent: 1` to make it fold nearly everything. This is a single session, and questions drawn from the transcript reward keeping details, so treat the scores as a direction, not a benchmark.
 
 ## Install
 
 ```sh
-CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude --plugin-dir /path/to/quicompaction
-```
-
-or install it from this repository:
-
-```sh
 claude plugin marketplace add eastriverlee/quickpaction
-claude plugin install quicompaction@quicompaction
+claude plugin install quickpaction@quickpaction
 ```
 
-Disable other compaction plugins first. Function hooks are early access, so `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` must be set wherever Claude Code runs.
+Function hooks are still early access. Set `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` wherever Claude Code runs, for example in the `env` block of `~/.claude/settings.json`. Turn off any other compaction plugin.
 
 ## Options
 
-| Option | Default |
-| --- | ---: |
-| `targetPercent` | `30` |
-| `preserveRecentMessages` | `6` |
+Change them with `claude plugin configure quickpaction`, or under `pluginConfigs["quickpaction@quickpaction"].options` in settings.
+
+| Option | Default | |
+| --- | ---: | --- |
+| `targetPercent` | `30` | Share of the context window to fit in |
+| `preserveRecentTurns` | `2` | Newest turns that are never compacted |
 
 ## Development
 
@@ -50,4 +63,4 @@ CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude plugin test .
 claude plugin validate .
 ```
 
-`types/claude-code.d.ts` was written by Claude Code 2.1.274; regenerate it with `/plugin-types`.
+`types/claude-code.d.ts` was written by Claude Code 2.1.274. Regenerate it with `/plugin-types` after upgrading.

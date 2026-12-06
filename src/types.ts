@@ -18,3 +18,13 @@ export type Message = {
   toolUses: ToolUse[];
   toolResults?: ToolResult[];
 };
+
+export type Turn = readonly Message[];
+
+export type Completion = {
+  system: string;
+  prompt: string;
+  maxTokens: number;
+};
+
+export type Complete = (completion: Completion) => Promise<string>;

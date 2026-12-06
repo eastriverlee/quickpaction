@@ -1,20 +1,20 @@
 {
-  "name": "quicompaction",
-  "version": "0.1.0",
-  "description": "Instant compaction that keeps the conversation verbatim: old tool results become one-line stubs, and only when that is not enough is the oldest part summarized by the built-in compaction.",
+  "name": "quickpaction",
+  "version": "0.2.0",
+  "description": "Compaction as one loop: the oldest turns lose tool results, then tool calls, then fold into a short history, stopping as soon as the conversation fits.",
   "license": "MIT",
   "userConfig": {
     "targetPercent": {
       "type": "number",
       "title": "Target context percentage",
-      "description": "Compacted size to aim for. Stubbing alone is used when it gets below this; otherwise the oldest messages are summarized so the verbatim part takes at most half of it.",
+      "description": "Share of the context window the compacted conversation should fit in.",
       "default": 30
     },
-    "preserveRecentMessages": {
+    "preserveRecentTurns": {
       "type": "number",
-      "title": "Recent messages to preserve",
-      "description": "Newest messages whose tool results are never stubbed.",
-      "default": 6
+      "title": "Recent turns to preserve",
+      "description": "Newest turns (a user prompt and everything after it) that are never compacted.",
+      "default": 2
     }
   }
 }
