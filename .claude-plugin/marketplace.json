@@ -1,0 +1,15 @@
+{
+  "name": "quicompaction",
+  "owner": {
+    "name": "eastriverlee"
+  },
+  "plugins": [
+    {
+      "name": "quicompaction",
+      "source": "./",
+      "description": "Verbatim compaction with keep/drop bits from a fast model.",
+      "version": "0.1.0",
+      "license": "MIT"
+    }
+  ]
+}

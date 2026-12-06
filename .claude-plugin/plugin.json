@@ -1,0 +1,20 @@
+{
+  "name": "quicompaction",
+  "version": "0.1.0",
+  "description": "Instant compaction that keeps the conversation verbatim: old tool results become one-line stubs, and only when that is not enough is the oldest part summarized by the built-in compaction.",
+  "license": "MIT",
+  "userConfig": {
+    "targetPercent": {
+      "type": "number",
+      "title": "Target context percentage",
+      "description": "Compacted size to aim for. Stubbing alone is used when it gets below this; otherwise the oldest messages are summarized so the verbatim part takes at most half of it.",
+      "default": 30
+    },
+    "preserveRecentMessages": {
+      "type": "number",
+      "title": "Recent messages to preserve",
+      "description": "Newest messages whose tool results are never stubbed.",
+      "default": 6
+    }
+  }
+}
