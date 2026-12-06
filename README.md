@@ -41,15 +41,15 @@ The default run stopped after stubbing. The forced run used `targetPercent: 1` t
 ## Install
 
 ```sh
-claude plugin marketplace add eastriverlee/quickpaction
-claude plugin install quickpaction@eastriver
+claude plugin marketplace add onethreeeseven/plugins
+claude plugin install quickpaction@13e7
 ```
 
 Function hooks are still early access. Set `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` wherever Claude Code runs, for example in the `env` block of `~/.claude/settings.json`. Turn off any other compaction plugin.
 
 ## Options
 
-Change them with `claude plugin configure quickpaction`, or under `pluginConfigs["quickpaction@eastriver"].options` in settings.
+Change them with `claude plugin configure quickpaction`, or under `pluginConfigs["quickpaction@13e7"].options` in settings.
 
 | Option | Default | |
 | --- | ---: | --- |
