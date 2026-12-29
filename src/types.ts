@@ -19,8 +19,6 @@ export type Message = {
   toolResults?: ToolResult[];
 };
 
-export type Turn = readonly Message[];
-
 export type Completion = {
   system: string;
   prompt: string;

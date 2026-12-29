@@ -1,7 +1,7 @@
 {
   "name": "quickpaction",
-  "version": "0.2.0",
-  "description": "Compaction as one loop: the oldest turns lose tool results, then tool calls, then fold into a short history, stopping as soon as the conversation fits.",
+  "version": "0.3.0",
+  "description": "Fast, dense compaction: old results and finished calls give way to a line naming what was in them, and only what still does not fit is condensed by the model.",
   "license": "MIT",
   "userConfig": {
     "targetPercent": {
@@ -9,12 +9,6 @@
       "title": "Target context percentage",
       "description": "Share of the context window the compacted conversation should fit in.",
       "default": 30
-    },
-    "preserveRecentTurns": {
-      "type": "number",
-      "title": "Recent turns to preserve",
-      "description": "Newest turns (a user prompt and everything after it) that are never compacted.",
-      "default": 2
     }
   }
 }

@@ -1,42 +1,43 @@
 # quickpaction
 
-Compaction for Claude Code that keeps your conversation instead of retelling it.
+Fast, dense compaction for Claude Code. It keeps your conversation instead of retelling it.
 
 When the context fills up, Claude Code's built-in compaction has the model summarize everything and continues from that summary. It takes most of a minute, and whatever the summary didn't mention is gone: the exact error message, the file path, the number from an hour ago.
 
-quickpaction condenses the oldest turns first, a little at a time, and stops as soon as the conversation fits.
+quickpaction clears the oldest tool output first, leaves a line naming what was in it, and stops as soon as the conversation fits. Most compactions finish in well under a second without calling a model.
 
 ## How it works
 
-A turn is one of your prompts and everything that follows it, up to your next prompt. The newest two turns are never touched. Each compaction aims for 30% of the context window, or half the current size if that is smaller, and applies three steps to the oldest turns first:
+Each compaction aims for 30% of the context window, or half the current size if that is smaller. It works from the oldest message, in three steps. The next step runs only while the conversation is still over 60% of the window, or three quarters of its size before.
 
-1. Tool results are replaced with a one-line stub. The call itself stays, so the model still knows what it ran and can run it again.
+1. **Results.** An old tool result is replaced with a note. The call stays.
 
    ```
-   [quickpaction removed this result (4213 chars); re-run the tool if needed]
+   [quickpaction removed this result (4213 chars) to free context. The call ran, and your later messages say what you concluded. Names in it: src/server/listen.ts, 48213. Call it again only if its source has changed since or you need an exact value.]
    ```
 
-2. Tool calls are dropped as well. What you and the model said remains.
-3. The oldest turns are folded into a short history at the top of the conversation, written by the session's own model. When the history grows past its budget, its oldest sections are folded together the same way.
+2. **Calls.** Finished calls go too, with whatever was written into them. One note lists what ran. Failed and refused calls stay, with their reason.
+3. **Notes by the model.** The oldest messages are condensed by the session's own model. What you said is kept word for word next to those notes, newest first when room runs out.
 
-The first two steps take milliseconds and call no model. Most compactions end there.
+**Names** are the paths, identifiers and numbers that would otherwise disappear from the conversation. A name still visible elsewhere is not repeated, and the ones mentioned most often come first.
 
-Each step gives the same result when applied twice, so the next compaction is the same loop running over the previous one's output. A long session settles into a history at the top, older turns in reduced form below it, and the newest turns word for word.
+**Recent work is never touched:** the last two results, and everything after them that fits in half of the target. This holds inside a single long turn, so an agent that works for hours on one prompt is compacted like any other.
 
-If folding fails, or the newest turns alone are too large, the built-in compaction takes over.
+If a tool saved its full output to a file, the note keeps the path. Text typed after `/compact` is passed on to step 3. If the newest work alone is too large, or the model does not answer, the built-in summary takes over.
 
-## Measured
+## Results
 
-One real session of 192,679 tokens, forked so the original stayed untouched. Forty questions about facts needed to continue the work were written from the full transcript and answered from each compacted version. A correct answer counts 1, a partial one 0.5.
+Real sessions were cut at 41 points, compacted, and compared with the paths, identifiers and numbers the agent went on to use in its next steps. "Kept" is the share of those still in the context.
 
-| | Time | Tokens after | Score |
-| --- | ---: | ---: | ---: |
-| No compaction | | 192,679 | 0.80 |
-| quickpaction, default | 17 ms | 48,703 | 0.81 |
-| quickpaction, forced to fold | 14.1 s | 1,153 | 0.43 |
-| Built-in compaction | 45.6 s | 19,404 | 0.24 to 0.29 |
+| | 0.2, 30% | 0.3, 30% to 60% |
+| --- | ---: | ---: |
+| Fell back to the built-in summary | 22 of 41 | 3 of 41 |
+| Finished without a model | 17 of 41 | 38 of 41 |
+| Kept, when finished without a model | 0.67 | 0.89 |
+| Size left | 22% | 39% |
+| Average time, without the model's own | 81 ms | 38 ms |
 
-The default run stopped after stubbing. The forced run used `targetPercent: 1` to make it fold nearly everything. This is a single session, and questions drawn from the transcript reward keeping details, so treat the scores as a direction, not a benchmark.
+The two versions stop at different sizes and finished different sessions, so the "kept" scores are not a like-for-like comparison. In a separate simulation of 51 cuts at equal size (30%), an early form of leaving names raised the score from 0.75 to 0.82. All sessions came from one project, and the score favors keeping names, which is what this version does. Treat it as a direction, not a benchmark. The quality of step 3 was not measured.
 
 ## Install
 
@@ -54,7 +55,6 @@ Change them with `claude plugin configure quickpaction`, or under `pluginConfigs
 | Option | Default | |
 | --- | ---: | --- |
 | `targetPercent` | `30` | Share of the context window to fit in |
-| `preserveRecentTurns` | `2` | Newest turns that are never compacted |
 
 ## Development
 

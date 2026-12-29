@@ -1,67 +1,66 @@
-import { conversationCharacters, readConversation, writeConversation, type Conversation } from './conversation.js';
-import { condenseSections, foldTurns, HISTORY_MAX_CHARACTERS } from './fold.js';
+import { findCleanCuts, findRecentStart, readConversation, writeConversation, type Conversation } from './conversation.js';
+import { foldMessages, type FoldBudget } from './fold.js';
+import { NameLedger } from './names.js';
+import { removeCalls, shortenResults } from './shorten.js';
 import { totalCharacters } from './size.js';
-import { stripTurn } from './strip.js';
-import { stubTurn } from './stub.js';
-import type { Complete, Message, Turn } from './types.js';
+import type { Complete, Message } from './types.js';
 
+const RECENT_RESULT_COUNT = 2;
+
+/** Each step works toward the target. The next, more costly step runs only while the conversation is still over the limit. */
 export type Budget = {
   targetCharacters: number;
-  preserveRecentTurns: number;
+  limitCharacters: number;
 };
 
 export type Compaction = {
   messages: Message[];
-  stubbed: number;
-  stripped: number;
+  shortened: number;
+  removed: number;
   folded: number;
 };
 
-type Demotion = (turn: Turn) => Turn;
-
-function countOldTurns(conversation: Conversation, budget: Budget): number {
-  return Math.max(0, conversation.turns.length - budget.preserveRecentTurns);
+function foldBudget(budget: Budget): FoldBudget {
+  const quarter = Math.floor(budget.targetCharacters / 4);
+  return { sectionsCharacters: Math.min(quarter, 32_000), promptsCharacters: Math.min(quarter, 32_000) };
 }
 
-function fits(conversation: Conversation, budget: Budget): boolean {
-  return conversationCharacters(conversation) <= budget.targetCharacters;
-}
-
-function demoteOldestUntilFits(conversation: Conversation, demote: Demotion, budget: Budget): { conversation: Conversation; demoted: number } {
-  const turns = [...conversation.turns];
-  let demoted = 0;
-  for (let index = 0; index < countOldTurns(conversation, budget); index += 1) {
-    if (fits({ ...conversation, turns }, budget)) break;
-    const turn = turns[index];
-    if (!turn) break;
-    const lowered = demote(turn);
-    if (lowered !== turn) demoted += 1;
-    turns[index] = lowered;
+function countMessagesToFold(messages: readonly Message[], recentStart: number, roomCharacters: number): number {
+  const isCleanCut = findCleanCuts(messages);
+  let remaining = totalCharacters(messages);
+  for (let count = 1; count < recentStart; count += 1) {
+    remaining -= totalCharacters(messages.slice(count - 1, count));
+    if (remaining <= roomCharacters && isCleanCut[count]) return count;
   }
-  return { conversation: { ...conversation, turns }, demoted };
+  return recentStart;
 }
 
-function countTurnsToFold(conversation: Conversation, budget: Budget): number | undefined {
-  const limit = countOldTurns(conversation, budget);
-  for (let count = 1; count <= limit; count += 1) {
-    const rest = conversation.turns.slice(count);
-    if (HISTORY_MAX_CHARACTERS + totalCharacters(rest.flat()) <= budget.targetCharacters) return count;
-  }
-  return undefined;
-}
+export async function compactConversation(messages: readonly Message[], budget: Budget, complete: Complete, instructions?: string): Promise<Compaction | undefined> {
+  const conversation = readConversation(messages);
+  const historyCharacters = totalCharacters(messages) - totalCharacters(conversation.messages);
+  const work = {
+    recentStart: findRecentStart(conversation.messages, budget.targetCharacters / 2, RECENT_RESULT_COUNT),
+    targetCharacters: budget.targetCharacters - historyCharacters,
+    characters: totalCharacters(conversation.messages),
+    names: new NameLedger(messages),
+  };
+  const recent = conversation.messages.slice(work.recentStart);
+  const finish = (result: Conversation, counts: Omit<Compaction, 'messages'>): Compaction => ({ messages: writeConversation(result), ...counts });
+  const fits = (result: Message[]): boolean => historyCharacters + totalCharacters(result) <= budget.limitCharacters;
 
-async function foldOldest(complete: Complete, conversation: Conversation, count: number): Promise<Conversation> {
-  const sections = [...conversation.sections, ...(await foldTurns(complete, conversation.turns.slice(0, count)))];
-  return { sections: await condenseSections(complete, sections), turns: conversation.turns.slice(count) };
-}
+  const results = shortenResults(conversation.messages, work);
+  if (fits(results.messages)) return finish({ ...conversation, messages: results.messages }, { shortened: results.removed, removed: 0, folded: 0 });
 
-export async function compactConversation(messages: readonly Message[], budget: Budget, complete: Complete): Promise<Compaction | undefined> {
-  const stubbing = demoteOldestUntilFits(readConversation(messages), stubTurn, budget);
-  const stripping = demoteOldestUntilFits(stubbing.conversation, stripTurn, budget);
-  const counts = { stubbed: stubbing.demoted, stripped: stripping.demoted };
-  if (fits(stripping.conversation, budget)) return { messages: writeConversation(stripping.conversation), ...counts, folded: 0 };
-  const count = countTurnsToFold(stripping.conversation, budget);
-  if (count === undefined) return undefined;
-  const folded = await foldOldest(complete, stripping.conversation, count);
-  return { messages: writeConversation(folded), ...counts, folded: count };
+  const calls = removeCalls(results.messages, { ...work, characters: results.characters });
+  const counts = { shortened: results.removed, removed: calls.removed };
+  if (fits(calls.messages)) return finish({ ...conversation, messages: calls.messages }, { ...counts, folded: 0 });
+
+  const recentStart = calls.messages.length - recent.length;
+  const limits = foldBudget(budget);
+  const folded = countMessagesToFold(calls.messages, recentStart, budget.targetCharacters - limits.sectionsCharacters - limits.promptsCharacters);
+  const kept = calls.messages.slice(folded);
+  if (folded === 0 || totalCharacters(kept) > budget.limitCharacters) return undefined;
+  const history = await foldMessages(complete, conversation.history, calls.messages.slice(0, folded), limits, instructions);
+  const compaction = finish({ history, messages: kept }, { ...counts, folded });
+  return totalCharacters(compaction.messages) <= budget.limitCharacters ? compaction : undefined;
 }
