@@ -59,8 +59,8 @@ Change them with `claude plugin configure quickpaction`, or under `pluginConfigs
 ## Development
 
 ```sh
-CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude plugin test .
-claude plugin validate .
+CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude plugin test plugins/quickpaction
+claude plugin validate plugins/quickpaction
 ```
 
-`types/claude-code.d.ts` was written by Claude Code 2.1.274. Regenerate it with `/plugin-types` after upgrading.
+`plugins/quickpaction/types/claude-code.d.ts` was written by Claude Code 2.1.274. Regenerate it with `/plugin-types` after upgrading.
