@@ -2,20 +2,26 @@ import type { SessionUsage } from 'claude-code';
 import { describe, expect, test } from 'claude-code/testing';
 
 import { compactConversation, type Budget } from '../src/compact.js';
-import { HISTORY_HEADER, readConversation, writeConversation } from '../src/conversation.js';
+import { HISTORY_HEADER, findRecentStart, readConversation, writeConversation } from '../src/conversation.js';
 import { totalCharacters } from '../src/size.js';
-import { stripTurn } from '../src/strip.js';
-import { stubText, stubTurn } from '../src/stub.js';
 import type { Complete, Message } from '../src/types.js';
 
+const NOTE = '[quickpaction removed ';
 const longOutput = 'export const a = 1;\n'.repeat(80);
+const report = 'Measured and decided. '.repeat(140);
 
-function createToolTurn(name: string): Message[] {
+function call(id: string, tool: string, input: Record<string, unknown>, output: string, isError = false): Message[] {
+  return [
+    { role: 'assistant', text: '', toolUses: [{ tool_use_id: id, tool, input, text: output }] },
+    { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: id, text: output, isError }] },
+  ];
+}
+
+function createToolTurn(name: string, conclusion = `${name} looks fine.`): Message[] {
   return [
     { role: 'user', text: `Read ${name}`, toolUses: [] },
-    { role: 'assistant', text: '', toolUses: [{ tool_use_id: name, tool: 'Read', input: { file_path: name }, text: longOutput }] },
-    { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: name, text: longOutput, isError: false }] },
-    { role: 'assistant', text: `${name} looks fine.`, toolUses: [] },
+    ...call(name, 'Read', { file_path: name }, longOutput),
+    { role: 'assistant', text: conclusion, toolUses: [] },
   ];
 }
 
@@ -23,22 +29,12 @@ function createSession(turnCount: number): Message[] {
   return Array.from({ length: turnCount }, (_, index) => createToolTurn(`file${index}.ts`)).flat();
 }
 
-const report = 'Measured and decided. '.repeat(140);
-
-function createReportTurn(name: string): Message[] {
-  return [...createToolTurn(name).slice(0, 3), { role: 'assistant', text: report, toolUses: [] }];
-}
-
 function createReportSession(turnCount: number, firstIndex = 0): Message[] {
-  return Array.from({ length: turnCount }, (_, index) => createReportTurn(`file${firstIndex + index}.ts`)).flat();
+  return Array.from({ length: turnCount }, (_, index) => createToolTurn(`file${firstIndex + index}.ts`, report)).flat();
 }
-
-const reportTurnSize = totalCharacters(createReportTurn('file0.ts'));
-const strippedReportTurnSize = totalCharacters(stripTurn(createReportTurn('file0.ts')));
-const foldingBudget = budgetFor(8000 + reportTurnSize + 100);
 
 function budgetFor(characters: number): Budget {
-  return { targetCharacters: characters, preserveRecentTurns: 1 };
+  return { targetCharacters: characters, limitCharacters: characters };
 }
 
 function createFakeModel(prompts: string[] = []): Complete {
@@ -52,69 +48,164 @@ const unusedModel: Complete = async () => {
   throw new Error('no model call expected');
 };
 
-describe('demotions', () => {
-  test('stubTurn replaces long results and is idempotent', () => {
-    const turn = createToolTurn('a.ts');
-    const stubbed = stubTurn(turn);
-    expect(stubbed[2]?.toolResults?.[0]?.text).toBe(stubText(longOutput, false));
-    expect(stubbed[1]?.toolUses[0]?.input).toEqual({ file_path: 'a.ts' });
-    expect(stubbed[0]).toBe(turn[0]);
-    expect(stubTurn(stubbed)).toBe(stubbed);
-  });
+function allText(messages: readonly Message[] = []): string {
+  return JSON.stringify(messages);
+}
 
-  test('stripTurn keeps only the words and is idempotent', () => {
-    const stripped = stripTurn(createToolTurn('a.ts'));
-    expect(stripped.map((message) => message.text)).toEqual(['Read a.ts', 'a.ts looks fine.']);
-    expect(stripTurn(stripped)).toBe(stripped);
+function expectAnsweredCalls(messages: readonly Message[] = []): void {
+  messages.forEach((message, index) => {
+    const answered = (messages[index + 1]?.toolResults ?? []).map((result) => result.tool_use_id);
+    expect(message.toolUses.map((toolUse) => toolUse.tool_use_id)).toEqual(message.toolUses.length > 0 ? answered : []);
+    if ((message.toolResults ?? []).length > 0) expect((messages[index - 1]?.toolUses ?? []).length).toBe(message.toolResults?.length);
   });
+}
 
-  test('a history message reads back into the same sections', () => {
-    const conversation = { sections: ['- one', '- two'], turns: [createToolTurn('a.ts')] };
-    const messages = writeConversation(conversation);
-    expect(messages[0]?.text.startsWith(HISTORY_HEADER)).toBe(true);
-    expect(readConversation(messages)).toEqual(conversation);
-  });
-});
+const manySmallCalls = (count: number): Message[] => Array.from({ length: count }, (_, index) => call(`s${index}`, 'Bash', { command: `step ${index}` }, 'done')).flat();
 
 describe('compactConversation', () => {
-  const session = createSession(4);
+  const session = createSession(12);
   const fullSize = totalCharacters(session);
 
-  test('stops after stubbing the oldest turn when that is enough', async () => {
+  test('shortens the oldest results first and stops once it fits', async () => {
     const compaction = await compactConversation(session, budgetFor(fullSize - 1000), unusedModel);
-    expect(compaction).toEqual(expect.objectContaining({ stubbed: 1, stripped: 0, folded: 0 }));
+    expect(compaction).toEqual(expect.objectContaining({ shortened: 1, removed: 0, folded: 0 }));
+    expect(compaction?.messages[2]?.toolResults?.[0]?.text.startsWith(NOTE)).toBe(true);
+    expect(compaction?.messages[1]?.toolUses[0]?.input).toEqual({ file_path: 'file0.ts' });
     expect(compaction?.messages[6]).toBe(session[6]);
   });
 
-  test('strips the oldest turns once every old turn is stubbed', async () => {
-    const oldTurnsStubbed = readConversation(session).turns.slice(0, 3).flatMap((turn) => [...stubTurn(turn)]);
-    const stubbedSize = totalCharacters([...oldTurnsStubbed, ...createToolTurn('file3.ts')]);
-    const compaction = await compactConversation(session, budgetFor(stubbedSize - 50), unusedModel);
-    expect(compaction).toEqual(expect.objectContaining({ stubbed: 3, stripped: 1, folded: 0 }));
-    expect(compaction?.messages.slice(0, 2).map((message) => message.text)).toEqual(['Read file0.ts', 'file0.ts looks fine.']);
+  test('accepts a result under the limit instead of paying for the next step', async () => {
+    const compaction = await compactConversation(session, { targetCharacters: 100, limitCharacters: fullSize - 1000 }, unusedModel);
+    expect(compaction).toEqual(expect.objectContaining({ removed: 0, folded: 0 }));
   });
 
-  test('folds the oldest turns into a history section when stripping is not enough', async () => {
+  test('names what a removed result held unless it is still shown elsewhere', async () => {
+    const output = `${longOutput}\nport 48213 in src/server/listen.ts, see README.md`;
+    const messages = [...call('a', 'Bash', { command: 'inspect' }, output), { role: 'assistant' as const, text: 'README.md explains it.', toolUses: [] }, ...createSession(3)];
+    const compaction = await compactConversation(messages, budgetFor(totalCharacters(messages) - 500), unusedModel);
+    const note = compaction?.messages[1]?.toolResults?.[0]?.text ?? '';
+    expect(note).toContain('48213');
+    expect(note).toContain('src/server/listen.ts');
+    expect(note).not.toContain('README.md');
+  });
+
+  test('keeps where a long output was saved', async () => {
+    const output = `Output too large (45KB). Full output saved to: /tmp/results/a b.txt\n${longOutput}`;
+    const messages = [...call('a', 'Bash', { command: 'inspect' }, output), ...createSession(3)];
+    const compaction = await compactConversation(messages, budgetFor(totalCharacters(messages) - 500), unusedModel);
+    expect(compaction?.messages[1]?.toolResults?.[0]?.text).toContain('saved to: /tmp/results/a b.txt');
+  });
+
+  test('keeps the reason of a refused call through both steps', async () => {
+    const refusal = `The user refused this: never touch the billing table. ${'x'.repeat(3000)}`;
+    const messages = [...call('a', 'Bash', { command: 'drop' }, refusal, true), ...Array.from({ length: 12 }, (_, index) => call(`w${index}`, 'Write', { file_path: `/w${index}.md`, content: report }, 'ok')).flat()];
+    const compaction = await compactConversation(messages, budgetFor(18_000), unusedModel);
+    expect(compaction?.removed).toBeGreaterThan(0);
+    expect(allText(compaction?.messages)).toContain('never touch the billing table');
+    expect(allText(compaction?.messages)).not.toContain('The call ran');
+    expectAnsweredCalls(compaction?.messages);
+  });
+
+  test('compacts inside one long turn', async () => {
+    const messages: Message[] = [{ role: 'user', text: 'Do the whole job', toolUses: [] }, ...Array.from({ length: 40 }, (_, index) => call(`w${index}`, 'Write', { file_path: `/work/part${index}.md`, content: report }, 'ok')).flat()];
+    const compaction = await compactConversation(messages, budgetFor(totalCharacters(messages) / 3), unusedModel);
+    expect(compaction?.folded).toBe(0);
+    expect(compaction?.messages[0]).toBe(messages[0]);
+    expect(compaction?.messages.at(-1)).toBe(messages.at(-1));
+    expect(allText(compaction?.messages)).toContain('Write /work/part0.md');
+    expectAnsweredCalls(compaction?.messages);
+  });
+
+  test('keeps the other calls of a message when one of them failed', async () => {
+    const parallel: Message[] = [
+      { role: 'assistant', text: 'Both at once', toolUses: [{ tool_use_id: 'ok', tool: 'Write', input: { file_path: '/ok.md', content: report } }, { tool_use_id: 'bad', tool: 'Write', input: { file_path: '/bad.md' } }] },
+      { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'ok', text: 'done', isError: false }, { tool_use_id: 'bad', text: 'read-only file system', isError: true }] },
+    ];
+    const messages = [...parallel, ...createReportSession(3)];
+    const compaction = await compactConversation(messages, budgetFor(14_500), unusedModel);
+    expect(compaction?.messages[0]?.toolUses.map((toolUse) => toolUse.tool_use_id)).toEqual(['bad']);
+    expect(compaction?.messages[1]?.toolResults?.map((result) => result.text)).toEqual(['read-only file system']);
+    expect(compaction?.messages[2]?.text).toContain('Write /ok.md');
+  });
+
+  test('keeps calls with their results when parallel calls span several messages', async () => {
+    const spread = (id: number): Message[] => {
+      const calls = ['a', 'b', 'c'].map((name) => call(`${name}${id}`, 'Write', { file_path: `/${name}${id}.md`, content: report }, name === 'b' ? 'done' : 'disk is full', name !== 'b'));
+      return [...calls.flatMap((messages) => messages.slice(0, 1)), ...calls.flatMap((messages) => messages.slice(1))];
+    };
+    const messages = Array.from({ length: 10 }, (_, index) => spread(index)).flat();
+    for (const share of [0.8, 0.75, 0.6, 0.5]) {
+      const compaction = await compactConversation(messages, budgetFor(totalCharacters(messages) * share), createFakeModel());
+      const open = new Set<string>();
+      for (const message of compaction?.messages ?? []) {
+        if (message.role === 'user' && !message.toolResults) expect(open.size).toBe(0);
+        for (const toolUse of message.toolUses) open.add(toolUse.tool_use_id);
+        for (const result of message.toolResults ?? []) expect(open.delete(result.tool_use_id)).toBe(true);
+      }
+      expect(open.size).toBe(0);
+    }
+  });
+
+  test('folds the oldest work and keeps the words of the user', async () => {
     const prompts: string[] = [];
-    const reports = createReportSession(4);
-    const compaction = await compactConversation(reports, foldingBudget, createFakeModel(prompts));
-    expect(compaction?.folded).toBe(3);
-    expect(compaction?.messages[0]?.text).toBe(`${HISTORY_HEADER}\n\n- section 1`);
-    expect(compaction?.messages.slice(1)).toEqual(createReportTurn('file3.ts'));
+    const reports = createReportSession(8);
+    const compaction = await compactConversation(reports, budgetFor(16_000), createFakeModel(prompts));
+    const history = compaction?.messages[0]?.text ?? '';
+    expect(compaction?.folded).toBeGreaterThan(0);
+    expect(history.startsWith(HISTORY_HEADER)).toBe(true);
+    expect(history).toContain('> Read file0.ts');
+    expect(history).toContain('- section 1');
     expect(prompts[0]).toContain('[user] Read file0.ts');
+    expect(totalCharacters(compaction?.messages ?? []) <= 16_000).toBe(true);
+    expectAnsweredCalls(compaction?.messages);
   });
 
-  test('runs the same loop again over its own output', async () => {
-    const first = await compactConversation(createReportSession(4), foldingBudget, createFakeModel());
-    const longer = [...(first?.messages ?? []), ...createReportSession(3, 4)];
-    const second = await compactConversation(longer, foldingBudget, createFakeModel());
-    expect(strippedReportTurnSize * 3 + reportTurnSize > foldingBudget.targetCharacters).toBe(true);
-    expect(readConversation(second?.messages ?? []).sections).toEqual(['- section 1', '- section 1']);
-    expect(second?.messages.slice(1)).toEqual(createReportTurn('file6.ts'));
+  test('folds again over its own history', async () => {
+    const first = await compactConversation(createReportSession(8), budgetFor(16_000), createFakeModel());
+    const second = await compactConversation([...(first?.messages ?? []), ...createReportSession(6, 8)], budgetFor(16_000), createFakeModel());
+    const { history } = readConversation(second?.messages ?? []);
+    expect(history.sections).toEqual(['- section 1', '- section 1']);
+    expect(history.prompts.slice(0, 2)).toEqual(['Read file0.ts', 'Read file1.ts']);
+    expect(second?.messages.filter((message) => message.text.startsWith(HISTORY_HEADER)).length).toBe(1);
   });
 
-  test('gives up when the newest turns alone exceed the budget', async () => {
-    expect(await compactConversation(session, budgetFor(1000), unusedModel)).toBe(undefined);
+  test('passes on what the user asked the summary to stress', async () => {
+    const systems: string[] = [];
+    const model: Complete = async (completion) => {
+      systems.push(completion.system);
+      return '- notes';
+    };
+    await compactConversation(createReportSession(8), budgetFor(16_000), model, 'the billing decision');
+    expect(systems[0]).toContain('the billing decision');
+  });
+
+  test('changes nothing on a second run that already fits', async () => {
+    const first = await compactConversation(session, budgetFor(fullSize / 2), unusedModel);
+    const second = await compactConversation(first?.messages ?? [], budgetFor(fullSize / 2), unusedModel);
+    expect(second?.messages).toEqual(first?.messages);
+  });
+
+  test('gives up when the newest work alone is over the limit', async () => {
+    expect(await compactConversation(session, budgetFor(1000), createFakeModel())).toBe(undefined);
+  });
+
+  test('stays fast on a very long session', async () => {
+    const messages = [...createSession(600), ...manySmallCalls(3000)];
+    const started = Date.now();
+    await compactConversation(messages, budgetFor(totalCharacters(messages) / 3), unusedModel);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe('conversation', () => {
+  test('a history message reads back into the same parts', () => {
+    const conversation = { history: { sections: ['- one', '- two'], prompts: ['first\n\n---\n\nline', 'second'] }, messages: createToolTurn('a.ts') };
+    expect(readConversation(writeConversation(conversation))).toEqual(conversation);
+  });
+
+  test('recent work never starts at a result without its call', () => {
+    const messages = manySmallCalls(6);
+    expect(messages[findRecentStart(messages, 10, 1)]?.toolUses.length).toBe(1);
   });
 });
 
@@ -140,10 +231,10 @@ describe('session.compact hook', () => {
       handedToBuiltIn.push(event.messages.length);
       return { messages: [builtInSummary] };
     });
-    const compacted = await $.session.compact({ trigger: 'manual', messages: createSession(8) });
+    const compacted = await $.session.compact({ trigger: 'manual', messages: createSession(12) });
     expect(handedToBuiltIn).toEqual([]);
-    expect(compacted.messages?.[2]?.toolResults?.[0]?.text).toBe(stubText(longOutput, false));
-    expect(logs).toEqual([expect.stringMatching(/^quickpaction: ~40% → ~\d+% of context in \d+ms \(stubbed \d+, stripped 0, folded 0 turns\)$/)]);
+    expect(compacted.messages?.[2]?.toolResults?.[0]?.text.startsWith(NOTE)).toBe(true);
+    expect(logs).toEqual([expect.stringMatching(/^quickpaction: ~40% → ~\d+% of context in \d+ms \(shortened \d+ results, removed 0 calls, folded 0 messages\)$/)]);
   });
 
   test('folds with the session model', async ($, on) => {
